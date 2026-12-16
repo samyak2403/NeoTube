@@ -202,15 +202,20 @@ class NeoTubeDownloadService : Service() {
                 av1NeedsMkv -> "mkv"
                 else -> "mp4"
             }
-            downloadManager.customDownloadPath = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+            val customLocation = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
                 preferences.downloadLocation.firstOrNull()
             }
-            val downloadDir = downloadManager.getDownloadDir(fileType)
-            Log.d(TAG, "handleStartDownload: downloadDir=${downloadDir.absolutePath}, exists=${downloadDir.exists()}, canWrite=${downloadDir.canWrite()}")
-
+            downloadManager.customDownloadPath = customLocation
+            val useStaging = downloadManager.requiresStagingExport(customLocation)
             val fileName = downloadManager.generateFileName(title, quality, extension)
-            val savePath = File(downloadDir, fileName).absolutePath
-            Log.d(TAG, "handleStartDownload: savePath=$savePath")
+            val savePath = if (useStaging) {
+                File(downloadManager.getStagingDir(), "${videoId}_$fileName").absolutePath
+            } else {
+                val downloadDir = downloadManager.getDownloadDir(fileType)
+                Log.d(TAG, "handleStartDownload: downloadDir=${downloadDir.absolutePath}, exists=${downloadDir.exists()}, canWrite=${downloadDir.canWrite()}")
+                File(downloadDir, fileName).absolutePath
+            }
+            Log.d(TAG, "handleStartDownload: savePath=$savePath (staged=$useStaging)")
 
             val video = Video(
                 id = videoId, title = title, channelName = channel, channelId = "local",
@@ -442,23 +447,49 @@ class NeoTubeDownloadService : Service() {
                     mission.status = MissionStatus.FINISHED
                     mission.finishTime = System.currentTimeMillis()
 
-                    // Update Room with final info
-                    val fileSize = File(mission.savePath).length()
+                    // Export staged file to final SAF/MediaStore destination if needed, and update Room
+                    val stagingFile = File(mission.savePath)
+                    val fileSize = stagingFile.length()
                     Log.d(TAG, "executeDownload: Final file size=$fileSize")
-                    
+
+                    val mimeType = when {
+                        audioOnly -> "audio/mp4"
+                        mission.savePath.endsWith(".webm") -> "video/webm"
+                        mission.savePath.endsWith(".mkv")  -> "video/x-matroska"
+                        else -> "video/mp4"
+                    }
+
+                    val isStaged = try {
+                        stagingFile.parentFile?.canonicalPath == downloadManager.getStagingDir().canonicalPath
+                    } catch (_: Exception) { false }
+
+                    val (finalPath, finalFileName) = if (isStaged) {
+                        val customLocation = preferences.downloadLocation.firstOrNull()
+                        downloadManager.finalizeToDestination(
+                            stagingFile = stagingFile,
+                            fileName = mission.fileName,
+                            mimeType = mimeType,
+                            fileType = if (audioOnly) DownloadFileType.AUDIO else DownloadFileType.VIDEO,
+                            customLocation = customLocation
+                        )
+                    } else {
+                        mission.savePath to mission.fileName
+                    }
+
                     val ids = itemIds[videoId]
                     if (!ids.isNullOrEmpty()) {
-                        downloadManager.updateItemFull(ids.first(), fileSize, fileSize, DownloadItemStatus.COMPLETED)
+                        downloadManager.updateItemCompleted(
+                            ids.first(),
+                            finalPath,
+                            finalFileName,
+                            fileSize,
+                            fileSize,
+                            DownloadItemStatus.COMPLETED
+                        )
                     }
-                    
+
                     try {
-                        val mimeType = when {
-                            audioOnly -> "audio/mp4"
-                            mission.savePath.endsWith(".webm") -> "video/webm"
-                            mission.savePath.endsWith(".mkv")  -> "video/x-matroska"
-                            else -> "video/mp4"
-                        }
-                        downloadManager.scanFile(mission.savePath, mimeType)
+                        downloadManager.scanFile(finalPath, mimeType)
                     } catch (e: Exception) {
                         Log.w(TAG, "executeDownload: MediaScanner indexing failed (non-fatal)", e)
                     }

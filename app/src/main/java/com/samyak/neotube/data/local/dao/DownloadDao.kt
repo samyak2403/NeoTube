@@ -52,6 +52,9 @@ interface DownloadDao {
     @Query("UPDATE download_items SET downloadedBytes = :downloadedBytes, totalBytes = :totalBytes, status = :status WHERE id = :itemId")
     suspend fun updateItemFull(itemId: Int, downloadedBytes: Long, totalBytes: Long, status: DownloadItemStatus)
 
+    @Query("UPDATE download_items SET filePath = :filePath, fileName = :fileName, downloadedBytes = :downloadedBytes, totalBytes = :totalBytes, status = :status WHERE id = :itemId")
+    suspend fun updateItemCompleted(itemId: Int, filePath: String, fileName: String, downloadedBytes: Long, totalBytes: Long, status: DownloadItemStatus)
+
     @Query("SELECT * FROM download_items WHERE id = :itemId")
     suspend fun getItemById(itemId: Int): DownloadItemEntity?
 

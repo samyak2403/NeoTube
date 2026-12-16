@@ -528,14 +528,14 @@ class VideoPlayerViewModel @Inject constructor(
                 }
 
                 // Check for offline file immediately (video downloads and audio-only downloads)
-                val localFile = if (downloadedVideo != null) java.io.File(downloadedVideo.filePath) else null
-                isOfflineAvailable = localFile?.exists() == true
+                val resolvedLocalPath = downloadedVideo?.filePath?.takeIf { isLocalMediaAvailable(it) }
+                isOfflineAvailable = resolvedLocalPath != null
                 
                 if (isOfflineAvailable) {
-                    Log.d("VideoPlayerViewModel", "Found offline video at ${localFile?.absolutePath}")
+                    Log.d("VideoPlayerViewModel", "Found offline video at $resolvedLocalPath")
                     _uiState.update { 
                         it.copy(
-                            localFilePath = localFile?.absolutePath,
+                            localFilePath = resolvedLocalPath,
                             localFileVideoId = videoId,
                             error = null,
                             errorHint = null,
@@ -583,12 +583,8 @@ class VideoPlayerViewModel @Inject constructor(
                         val initialQuality = preferredQuality
                         
                         val selectedStreams = selectStreams(streamInfo, initialQuality, preferredAudioLanguage)
-                        var localFilePath: String? = null
-                        
                         // If downloaded (video or audio-only), override with local path
-                        if (downloadedVideo != null && java.io.File(downloadedVideo.filePath).exists()) {
-                            localFilePath = downloadedVideo.filePath
-                        }
+                        val localFilePath = resolvedLocalPath
 
                         val subtitles = extractSubtitles(streamInfo)
                         val chapters = streamInfo.streamSegments ?: emptyList()
@@ -733,7 +729,7 @@ class VideoPlayerViewModel @Inject constructor(
                                     error = null,
                                     errorHint = null,
                                     relatedVideos = relatedVideos,
-                                    localFilePath = localFile?.absolutePath
+                                    localFilePath = resolvedLocalPath
                                 )
                             }
                         } else {
@@ -777,7 +773,7 @@ class VideoPlayerViewModel @Inject constructor(
                         list.find { it.video.id == videoId } 
                     }.first()
 
-                    if (downloadedVideo != null && java.io.File(downloadedVideo.filePath).exists()) {
+                    if (downloadedVideo != null && isLocalMediaAvailable(downloadedVideo.filePath)) {
                         _uiState.update { 
                             it.copy(
                                 streamInfo = null,
@@ -800,6 +796,14 @@ class VideoPlayerViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    private fun isLocalMediaAvailable(pathOrUri: String): Boolean {
+        if (pathOrUri.isBlank()) return false
+        if (pathOrUri.startsWith("content://")) {
+            return videoDownloadManager.doesDownloadExist(pathOrUri)
+        }
+        return java.io.File(pathOrUri).exists()
     }
     
     fun switchQuality(quality: VideoQuality) {

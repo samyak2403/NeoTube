@@ -255,8 +255,6 @@ class QuickActionsViewModel @Inject constructor(
     fun downloadVideo(video: Video) {
         viewModelScope.launch {
             try {
-                com.samyak.neotube.ui.screens.player.util.VideoPlayerUtils.promptStoragePermissionIfNeeded(context)
-
                 // Read the user's preferred download quality (with AUTO = best available)
                 val targetQuality = playerPreferences.defaultDownloadQuality.first()
                 val targetHeight = targetQuality.height 

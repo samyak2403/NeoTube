@@ -1,12 +1,7 @@
 package com.samyak.neotube.ui.screens.player.util
 
-import android.app.Activity
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.provider.Settings
 import android.widget.Toast
 import com.samyak.neotube.data.model.Video
 import org.schabi.newpipe.extractor.stream.VideoStream
@@ -123,45 +118,8 @@ object VideoPlayerUtils {
         }
     }
 
-    /**
-     * Check whether MANAGE_EXTERNAL_STORAGE permission has been granted (Android 11+).
-     * If not, prompt the user to grant it via Settings — but downloads still work
-     * because VideoDownloadManager falls back to app-private storage.
-     */
-    fun promptStoragePermissionIfNeeded(context: Context) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
-            val prefs = context.getSharedPreferences("flow_storage_prefs", Context.MODE_PRIVATE)
-            val alreadyAsked = prefs.getBoolean("storage_permission_asked", false)
-            if (!alreadyAsked) {
-                prefs.edit().putBoolean("storage_permission_asked", true).apply()
-                Toast.makeText(
-                    context,
-                    "Grant storage access to save downloads in public folders (optional)",
-                    Toast.LENGTH_LONG
-                ).show()
-                try {
-                    val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                        data = Uri.parse("package:${context.packageName}")
-                    }
-                    if (context is Activity) {
-                        context.startActivity(intent)
-                    }
-                } catch (e: Exception) {
-                    try {
-                        val intent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
-                        if (context is Activity) {
-                            context.startActivity(intent)
-                        }
-                    } catch (_: Exception) { }
-                }
-            }
-        }
-    }
-
     fun startDownload(context: Context, video: Video, url: String, qualityLabel: String, audioUrl: String? = null, videoCodec: String? = null) {
         try {
-            promptStoragePermissionIfNeeded(context)
-
             // Start the optimized parallel download service
             com.samyak.neotube.data.video.downloader.NeoTubeDownloadService.startDownload(
                 context, 

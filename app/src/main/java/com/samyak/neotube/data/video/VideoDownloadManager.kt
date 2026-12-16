@@ -1,16 +1,16 @@
 package com.samyak.neotube.data.video
 
-import android.content.Context
 import android.content.ContentUris
-import android.content.Intent
+import android.content.ContentValues
+import android.content.Context
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
-import android.provider.Settings
-import android.util.Log
+import android.provider.DocumentsContract
 import android.provider.MediaStore
-import android.content.ContentValues
+import android.provider.OpenableColumns
+import android.util.Log
 import com.samyak.neotube.data.local.dao.DownloadDao
 import com.samyak.neotube.data.local.entity.DownloadEntity
 import com.samyak.neotube.data.local.entity.DownloadFileType
@@ -113,62 +113,47 @@ class VideoDownloadManager @Inject constructor(
 
     // ===== Directory Management =====
 
-    /** Custom download location set by user (null = use defaults) */
+    /** Custom download location set by user (null = use defaults; may be a content:// SAF tree URI or a local path) */
     @Volatile
     var customDownloadPath: String? = null
 
-    /** Check if the app has All Files Access (MANAGE_EXTERNAL_STORAGE) on Android 11+ */
-    fun hasAllFilesAccess(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Environment.isExternalStorageManager()
-        } else {
-            // Pre-Android 11: WRITE_EXTERNAL_STORAGE would be needed but
-            // we just use app-private dirs which need no permissions
-            false
-        }
+    /** Local staging directory used during parallel download and muxing before exporting to SAF/MediaStore. */
+    fun getStagingDir(): File {
+        val dir = File(context.filesDir, "dl_staging")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
     }
 
     /**
-     * Request All Files Access permission (MANAGE_EXTERNAL_STORAGE) on Android 11+.
-     * This opens the system settings page where the user can grant the permission.
-     * Call this before starting downloads to ensure files go to public storage.
+     * Returns true when the download should first be written and muxed in local staging
+     * storage and then copied into the final SAF tree URI or MediaStore collection.
      */
-    fun requestAllFilesAccess(context: Context) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
-            try {
-                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                    data = Uri.parse("package:${context.packageName}")
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(intent)
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to open MANAGE_ALL_FILES_ACCESS settings, trying fallback", e)
-                try {
-                    val intent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    context.startActivity(intent)
-                } catch (e2: Exception) {
-                    Log.e(TAG, "Could not open file access settings", e2)
-                }
-            }
+    fun requiresStagingExport(location: String? = customDownloadPath): Boolean {
+        if (location?.startsWith("content://") == true) return true
+        val internalPath = getInternalDownloadDir().absolutePath
+        val extVideoPath = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES)?.let { File(it, VIDEO_DIR).absolutePath }
+        val extAudioPath = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)?.let { File(it, AUDIO_DIR).absolutePath }
+        if (location == internalPath || location == extVideoPath || location == extAudioPath) {
+            return false
         }
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
     }
 
     /**
      * Tell the Android system to scan the newly downloaded file.
-     * This adds the file into the system's MediaStore index so it's instantly 
+     * This adds the file into the system's MediaStore index so it's instantly
      * visible to external gallery and media player apps, without needing a duplicate copy.
      */
     fun scanFile(filePath: String, mimeType: String = "video/mp4") {
+        if (filePath.startsWith("content://")) return
         try {
             val file = File(filePath)
             if (!file.exists()) {
                 Log.e(TAG, "scanFile: File does not exist: $filePath")
                 return
             }
-            
-            android.media.MediaScannerConnection.scanFile(
+
+            MediaScannerConnection.scanFile(
                 context,
                 arrayOf(file.absolutePath),
                 arrayOf(mimeType)
@@ -181,76 +166,53 @@ class VideoDownloadManager @Inject constructor(
     }
 
     /**
-     * Get the video download directory.
-*/
+     * Get a direct writable directory when downloading without SAF/MediaStore staging
+     * (App-private storage or API < 29 public directories).
+     */
     fun getVideoDownloadDir(): File {
-        customDownloadPath?.let { custom ->
+        customDownloadPath?.takeIf { !it.startsWith("content://") }?.let { custom ->
             val dir = File(custom)
             if (!dir.exists()) dir.mkdirs()
             if (dir.exists() && dir.canWrite()) return dir
-            Log.w(TAG, "Custom download path not writable: $custom, falling back to defaults")
+            Log.w(TAG, "Custom download path not directly writable: $custom, falling back")
         }
-        // Downloads folder is always writable without extra permissions on all API levels
-        try {
-            val downloadsDir = File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                VIDEO_DIR
-            )
-            if (!downloadsDir.exists()) downloadsDir.mkdirs()
-            if (downloadsDir.canWrite()) return downloadsDir
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not use Downloads dir", e)
-        }
-        // Use public Movies dir if MANAGE_EXTERNAL_STORAGE is granted (Android 11+)
-        if (hasAllFilesAccess()) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             try {
-                val dir = File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
+                val downloadsDir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                     VIDEO_DIR
                 )
-                if (!dir.exists()) dir.mkdirs()
-                if (dir.canWrite()) return dir
+                if (!downloadsDir.exists()) downloadsDir.mkdirs()
+                if (downloadsDir.canWrite()) return downloadsDir
             } catch (e: Exception) {
-                Log.w(TAG, "Could not use Movies dir with MANAGE_EXTERNAL_STORAGE", e)
+                Log.w(TAG, "Could not use Downloads dir", e)
             }
         }
-        // Final fallback: app-private external storage (no permissions needed)
         val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), VIDEO_DIR)
         if (!dir.exists()) dir.mkdirs()
         return dir
     }
 
     /**
-     * Get the audio download directory.
-     * Priority: custom path > public Downloads/NeoTube > public Music/NeoTube (if permission granted)
+     * Get a direct writable audio directory when downloading without SAF/MediaStore staging.
      */
     fun getAudioDownloadDir(): File {
-        customDownloadPath?.let { custom ->
+        customDownloadPath?.takeIf { !it.startsWith("content://") }?.let { custom ->
             val dir = File(custom)
             if (!dir.exists()) dir.mkdirs()
             if (dir.exists() && dir.canWrite()) return dir
-            Log.w(TAG, "Custom audio download path not writable: $custom, falling back to defaults")
+            Log.w(TAG, "Custom audio download path not directly writable: $custom, falling back")
         }
-        try {
-            val downloadsDir = File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                AUDIO_DIR
-            )
-            if (!downloadsDir.exists()) downloadsDir.mkdirs()
-            if (downloadsDir.canWrite()) return downloadsDir
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not use Downloads dir for audio", e)
-        }
-        if (hasAllFilesAccess()) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             try {
-                val dir = File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
+                val downloadsDir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                     AUDIO_DIR
                 )
-                if (!dir.exists()) dir.mkdirs()
-                if (dir.canWrite()) return dir
+                if (!downloadsDir.exists()) downloadsDir.mkdirs()
+                if (downloadsDir.canWrite()) return downloadsDir
             } catch (e: Exception) {
-                Log.w(TAG, "Could not use Music dir with MANAGE_EXTERNAL_STORAGE", e)
+                Log.w(TAG, "Could not use Downloads dir for audio", e)
             }
         }
         val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_MUSIC), AUDIO_DIR)
@@ -265,7 +227,7 @@ class VideoDownloadManager @Inject constructor(
         return dir
     }
 
-    /** Get appropriate download dir based on file type and storage availability */
+    /** Get appropriate direct-writable download dir based on file type and storage availability */
     fun getDownloadDir(fileType: DownloadFileType): File {
         return try {
             val externalDir = if (fileType == DownloadFileType.AUDIO) getAudioDownloadDir() else getVideoDownloadDir()
@@ -276,21 +238,215 @@ class VideoDownloadManager @Inject constructor(
         }
     }
 
-    /** Get the display name for the current download location */
+    /**
+     * Export a completed staging file to the configured SAF tree URI (`content://...`)
+     * or public MediaStore folder (Android 10+), falling back to app-private storage on error.
+     * Deletes [stagingFile] once copied.
+     *
+     * @return Pair of (finalPathOrContentUri, finalDisplayName)
+     */
+    fun finalizeToDestination(
+        stagingFile: File,
+        fileName: String,
+        mimeType: String,
+        fileType: DownloadFileType,
+        customLocation: String? = customDownloadPath
+    ): Pair<String, String> {
+        if (!stagingFile.exists()) {
+            return stagingFile.absolutePath to fileName
+        }
+
+        // 1. User-selected SAF tree URI
+        if (customLocation?.startsWith("content://") == true) {
+            exportToSafTree(stagingFile, Uri.parse(customLocation), fileName, mimeType)?.let { result ->
+                stagingFile.delete()
+                return result
+            }
+            Log.w(TAG, "SAF export failed for $customLocation, falling back to MediaStore/app storage")
+        }
+
+        // 2. Public MediaStore collection on Android 10+ (requires zero storage permissions)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            exportToMediaStore(stagingFile, fileName, mimeType, fileType, customLocation)?.let { result ->
+                stagingFile.delete()
+                return result
+            }
+            Log.w(TAG, "MediaStore export failed, falling back to app-private storage")
+        }
+
+        // 3. Fallback: direct File destination
+        val destDir = getDownloadDir(fileType)
+        val destFile = resolveUniqueFile(destDir, fileName)
+        return try {
+            if (stagingFile.canonicalPath != destFile.canonicalPath) {
+                if (!stagingFile.renameTo(destFile)) {
+                    stagingFile.inputStream().use { input ->
+                        destFile.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
+                    }
+                    stagingFile.delete()
+                }
+            }
+            destFile.absolutePath to destFile.name
+        } catch (e: Exception) {
+            Log.e(TAG, "Fallback move failed, keeping staging file", e)
+            stagingFile.absolutePath to stagingFile.name
+        }
+    }
+
+    private fun exportToSafTree(
+        sourceFile: File,
+        treeUri: Uri,
+        fileName: String,
+        mimeType: String
+    ): Pair<String, String>? {
+        return try {
+            val resolver = context.contentResolver
+            val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+            val destUri = DocumentsContract.createDocument(resolver, parentDocUri, mimeType, fileName)
+                ?: return null
+            resolver.openOutputStream(destUri, "w")?.use { out ->
+                sourceFile.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
+                out.flush()
+            } ?: run {
+                try { DocumentsContract.deleteDocument(resolver, destUri) } catch (_: Exception) {}
+                return null
+            }
+            val displayName = queryDisplayName(destUri) ?: fileName
+            Log.d(TAG, "Exported to SAF: $destUri ($displayName)")
+            destUri.toString() to displayName
+        } catch (e: Exception) {
+            Log.w(TAG, "exportToSafTree failed for $treeUri", e)
+            null
+        }
+    }
+
+    private fun exportToMediaStore(
+        sourceFile: File,
+        fileName: String,
+        mimeType: String,
+        fileType: DownloadFileType,
+        customLocation: String?
+    ): Pair<String, String>? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val moviesPath = try {
+            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), VIDEO_DIR).absolutePath
+        } catch (_: Exception) { null }
+
+        val candidates: List<Pair<Uri, String>> = buildList {
+            if (customLocation != null && customLocation == moviesPath) {
+                if (fileType == DownloadFileType.AUDIO) {
+                    add(MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to "${Environment.DIRECTORY_MUSIC}/$AUDIO_DIR")
+                } else {
+                    add(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to "${Environment.DIRECTORY_MOVIES}/$VIDEO_DIR")
+                }
+            }
+            add(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to "${Environment.DIRECTORY_DOWNLOADS}/$VIDEO_DIR")
+        }
+
+        val resolver = context.contentResolver
+        for ((collectionUri, relativePath) in candidates) {
+            var insertedUri: Uri? = null
+            try {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                insertedUri = resolver.insert(collectionUri, values) ?: continue
+                resolver.openOutputStream(insertedUri, "w")?.use { out ->
+                    sourceFile.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
+                    out.flush()
+                } ?: throw IllegalStateException("Failed to open OutputStream for $insertedUri")
+
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                resolver.update(insertedUri, doneValues, null, null)
+                val displayName = queryDisplayName(insertedUri) ?: fileName
+                Log.d(TAG, "Exported to MediaStore ($relativePath): $insertedUri")
+                return insertedUri.toString() to displayName
+            } catch (e: Exception) {
+                Log.w(TAG, "MediaStore export failed for $collectionUri ($relativePath)", e)
+                insertedUri?.let { uri ->
+                    try { resolver.delete(uri, null, null) } catch (_: Exception) {}
+                }
+            }
+        }
+        return null
+    }
+
+    private fun resolveUniqueFile(dir: File, fileName: String): File {
+        var candidate = File(dir, fileName)
+        if (!candidate.exists()) return candidate
+        val dotIdx = fileName.lastIndexOf('.')
+        val base = if (dotIdx > 0) fileName.substring(0, dotIdx) else fileName
+        val ext = if (dotIdx > 0) fileName.substring(dotIdx) else ""
+        var counter = 1
+        while (candidate.exists() && counter < 1000) {
+            candidate = File(dir, "$base ($counter)$ext")
+            counter++
+        }
+        return candidate
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return try {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        } catch (_: Exception) { null }
+    }
+
+    /** Check if a downloaded file path or content:// URI exists and is readable. */
+    fun doesDownloadExist(pathOrUri: String?): Boolean {
+        if (pathOrUri.isNullOrBlank()) return false
+        if (pathOrUri.startsWith("content://")) {
+            return try {
+                context.contentResolver.openAssetFileDescriptor(Uri.parse(pathOrUri), "r")?.use { true } ?: false
+            } catch (_: Exception) {
+                false
+            }
+        }
+        return File(pathOrUri).exists()
+    }
+
+    /** Get a human-readable display name for the current download location */
     fun getDownloadLocationDisplayName(): String {
         customDownloadPath?.let { custom ->
-            val file = File(custom)
-            if (file.exists()) return file.absolutePath
-        }
-        return try {
-            if (hasAllFilesAccess()) {
-                val moviesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
-                File(moviesDir, VIDEO_DIR).absolutePath
-            } else {
-                File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), VIDEO_DIR).absolutePath
+            if (custom.startsWith("content://")) {
+                return formatSafUriDisplay(custom)
             }
-        } catch (e: Exception) {
-            "Internal App Storage"
+            return custom
+        }
+        return "${Environment.DIRECTORY_DOWNLOADS}/$VIDEO_DIR"
+    }
+
+    fun formatSafUriDisplay(uriString: String): String {
+        return try {
+            val uri = Uri.parse(uriString)
+            val docId = DocumentsContract.getTreeDocumentId(uri)
+            val parts = docId.split(":", limit = 2)
+            if (parts.size == 2) {
+                val volume = parts[0]
+                val rel = parts[1].trimStart('/')
+                if (volume.equals("primary", ignoreCase = true)) {
+                    if (rel.isEmpty()) "Internal Storage" else rel
+                } else {
+                    if (rel.isEmpty()) volume else "$volume/$rel"
+                }
+            } else {
+                docId
+            }
+        } catch (_: Exception) {
+            Uri.decode(uriString.substringAfterLast('/'))
         }
     }
 
@@ -346,7 +502,11 @@ class VideoDownloadManager @Inject constructor(
         fileSize: Long,
         fileType: DownloadFileType = DownloadFileType.VIDEO
     ) {
-        val fileName = File(filePath).name
+        val fileName = if (filePath.startsWith("content://")) {
+            queryDisplayName(Uri.parse(filePath)) ?: "video.${if (fileType == DownloadFileType.VIDEO) "mp4" else "m4a"}"
+        } else {
+            File(filePath).name
+        }
         downloadDao.insertDownload(
             DownloadEntity(
                 videoId = video.id,
@@ -398,6 +558,18 @@ class VideoDownloadManager @Inject constructor(
         downloadDao.updateItemFull(itemId, downloadedBytes, totalBytes, status)
     }
 
+    /** Update download item upon completion (also persists final SAF/MediaStore URI or path) */
+    suspend fun updateItemCompleted(
+        itemId: Int,
+        filePath: String,
+        fileName: String,
+        downloadedBytes: Long,
+        totalBytes: Long,
+        status: DownloadItemStatus
+    ) {
+        downloadDao.updateItemCompleted(itemId, filePath, fileName, downloadedBytes, totalBytes, status)
+    }
+
     /** Update item status */
     suspend fun updateStatus(itemId: Int, status: DownloadItemStatus) {
         downloadDao.updateStatus(itemId, status)
@@ -445,7 +617,9 @@ class VideoDownloadManager @Inject constructor(
                     if (fileGone) {
                         recentlyDeletedPaths.remove(path)
                         tombstonePrefs.edit().remove(path).apply()
-                        MediaScannerConnection.scanFile(context, arrayOf(path), null, null)
+                        if (!path.startsWith("content://")) {
+                            MediaScannerConnection.scanFile(context, arrayOf(path), null, null)
+                        }
                         Log.d(TAG, "Deleted: $path")
                     } else {
                         tombstonePrefs.edit().putBoolean(path, true).apply()
@@ -464,11 +638,24 @@ class VideoDownloadManager @Inject constructor(
     }
 
     /**
-     * Delete a single file from disk.
-     * Returns true if the file is confirmed gone (never existed, successfully deleted,
-     * or removed via MediaStore fallback on Android Q+).
+     * Delete a single file or SAF/MediaStore content URI.
+     * Returns true if the item is confirmed gone.
      */
     private fun deleteFileFromDisk(path: String): Boolean {
+        if (path.startsWith("content://")) {
+            return try {
+                val uri = Uri.parse(path)
+                if (DocumentsContract.isDocumentUri(context, uri)) {
+                    DocumentsContract.deleteDocument(context.contentResolver, uri)
+                } else {
+                    context.contentResolver.delete(uri, null, null) > 0
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Content URI delete failed for: $path", e)
+                !doesDownloadExist(path)
+            }
+        }
+
         val file = File(path)
         if (!file.exists()) return true          
         if (file.delete()) return true           
@@ -559,16 +746,23 @@ class VideoDownloadManager @Inject constructor(
      */
     suspend fun scanAndRecoverDownloads() = withContext(Dispatchers.IO) {
         try {
+            val videoExtensions = setOf("mp4", "webm", "mkv", "avi", "mov")
+            val audioExtensions = setOf("m4a", "mp3", "aac", "opus", "ogg")
+
+            // 1. Scan SAF folder if configured
+            customDownloadPath?.takeIf { it.startsWith("content://") }?.let { treeUriStr ->
+                scanSafTreeForRecovery(Uri.parse(treeUriStr), videoExtensions, audioExtensions)
+            }
+
+            // 2. Scan accessible File directories (app-private dirs + public dirs where readable)
             val dirsToScan = buildList {
-                customDownloadPath?.let { add(File(it)) }
+                customDownloadPath?.takeIf { !it.startsWith("content://") }?.let { add(File(it)) }
                 add(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), VIDEO_DIR))
                 add(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), VIDEO_DIR))
                 add(File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), VIDEO_DIR))
                 add(File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), VIDEO_DIR))
+                add(getInternalDownloadDir())
             }
-
-            val videoExtensions = setOf("mp4", "webm", "mkv", "avi", "mov")
-            val audioExtensions = setOf("m4a", "mp3", "aac", "opus", "ogg")
 
             for (dir in dirsToScan.distinctBy { it.canonicalPath }) {
                 if (!dir.exists() || !dir.isDirectory) continue
@@ -581,88 +775,155 @@ class VideoDownloadManager @Inject constructor(
                     val isAudio = ext in audioExtensions
                     if (!isVideo && !isAudio) continue
 
-                    val filePath = file.absolutePath
-                    if (downloadDao.existsByFilePath(filePath)) continue
-                    if (recentlyDeletedPaths.contains(filePath)) continue
-
-                    if (tombstonePrefs.contains(filePath)) {
-                        if (deleteFileFromDisk(filePath)) {
-                            tombstonePrefs.edit().remove(filePath).apply()
-                        }
-                        continue
-                    }
-
-                    val pseudoId = "recovered_${filePath.hashCode().toLong() and 0xFFFFFFFFL}"
-
-                    val mmr = android.media.MediaMetadataRetriever()
-                    var title = file.nameWithoutExtension
-                    var artist = "Local File"
-                    var durationMs = 0L
-                    try {
-                        mmr.setDataSource(filePath)
-                        mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE)
-                            ?.takeIf { it.isNotBlank() }?.let { title = it }
-                        mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ARTIST)
-                            ?.takeIf { it.isNotBlank() }?.let { artist = it }
-                        mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
-                            ?.toLongOrNull()?.let { durationMs = it }
-                    } catch (_: Exception) {
-                    } finally {
-                        try { mmr.release() } catch (_: Exception) {}
-                    }
-
-                    val fileType = if (isVideo) DownloadFileType.VIDEO else DownloadFileType.AUDIO
-
-                    val thumbnailUrl: String = if (isVideo) {
-                        try {
-                            val mmr2 = android.media.MediaMetadataRetriever()
-                            mmr2.setDataSource(filePath)
-                            val bmp = mmr2.getFrameAtTime(
-                                1_000_000L, 
-                                android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC
-                            ) ?: mmr2.getFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                            mmr2.release()
-                            if (bmp != null) {
-                                val thumbFile = java.io.File(context.cacheDir, "thumb_$pseudoId.jpg")
-                                thumbFile.outputStream().use {
-                                    bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, it)
-                                }
-                                bmp.recycle()
-                                if (thumbFile.exists() && thumbFile.length() > 0) "file://${thumbFile.absolutePath}" else ""
-                            } else ""
-                        } catch (_: Exception) { "" }
-                    } else ""
-
-                    downloadDao.insertDownload(
-                        DownloadEntity(
-                            videoId = pseudoId,
-                            title = title,
-                            uploader = artist,
-                            duration = durationMs / 1000,
-                            thumbnailUrl = thumbnailUrl,
-                            createdAt = file.lastModified()
-                        )
+                    recoverMediaEntry(
+                        filePath = file.absolutePath,
+                        displayName = file.name,
+                        extension = ext,
+                        isVideo = isVideo,
+                        fileSize = file.length(),
+                        lastModified = file.lastModified(),
+                        contentUri = null
                     )
-                    downloadDao.insertItem(
-                        DownloadItemEntity(
-                            videoId = pseudoId,
-                            fileType = fileType,
-                            fileName = file.name,
-                            filePath = filePath,
-                            format = ext,
-                            quality = "Local",
-                            mimeType = if (isVideo) "video/mp4" else "audio/mp4",
-                            downloadedBytes = file.length(),
-                            totalBytes = file.length(),
-                            status = DownloadItemStatus.COMPLETED
-                        )
-                    )
-
-                    Log.i(TAG, "scanAndRecoverDownloads: recovered '${file.name}' as $pseudoId")
                 }
             }
         } catch (e: Exception) {
             Log.e(TAG, "scanAndRecoverDownloads failed", e)
         }
+    }
+
+    private suspend fun scanSafTreeForRecovery(
+        treeUri: Uri,
+        videoExtensions: Set<String>,
+        audioExtensions: Set<String>
+    ) {
+        try {
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                treeUri,
+                DocumentsContract.getTreeDocumentId(treeUri)
+            )
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED
+            )
+            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val docId = cursor.getString(0) ?: continue
+                    val name = cursor.getString(1) ?: continue
+                    val mime = cursor.getString(2) ?: ""
+                    val size = cursor.getLong(3)
+                    val modified = cursor.getLong(4)
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
+
+                    val ext = name.substringAfterLast('.', "").lowercase()
+                    val isVideo = ext in videoExtensions || mime.startsWith("video/")
+                    val isAudio = ext in audioExtensions || mime.startsWith("audio/")
+                    if (!isVideo && !isAudio) continue
+
+                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                    recoverMediaEntry(
+                        filePath = docUri.toString(),
+                        displayName = name,
+                        extension = ext.ifEmpty { if (isVideo) "mp4" else "m4a" },
+                        isVideo = isVideo,
+                        fileSize = size,
+                        lastModified = modified,
+                        contentUri = docUri
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "scanSafTreeForRecovery failed for $treeUri", e)
+        }
+    }
+
+    private suspend fun recoverMediaEntry(
+        filePath: String,
+        displayName: String,
+        extension: String,
+        isVideo: Boolean,
+        fileSize: Long,
+        lastModified: Long,
+        contentUri: Uri?
+    ) {
+        if (downloadDao.existsByFilePath(filePath)) return
+        if (recentlyDeletedPaths.contains(filePath)) return
+
+        if (tombstonePrefs.contains(filePath)) {
+            if (deleteFileFromDisk(filePath)) {
+                tombstonePrefs.edit().remove(filePath).apply()
+            }
+            return
+        }
+
+        val pseudoId = "recovered_${filePath.hashCode().toLong() and 0xFFFFFFFFL}"
+
+        val mmr = android.media.MediaMetadataRetriever()
+        var title = displayName.substringBeforeLast('.')
+        var artist = "Local File"
+        var durationMs = 0L
+        try {
+            if (contentUri != null) mmr.setDataSource(context, contentUri) else mmr.setDataSource(filePath)
+            mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE)
+                ?.takeIf { it.isNotBlank() }?.let { title = it }
+            mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                ?.takeIf { it.isNotBlank() }?.let { artist = it }
+            mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()?.let { durationMs = it }
+        } catch (_: Exception) {
+        } finally {
+            try { mmr.release() } catch (_: Exception) {}
+        }
+
+        val fileType = if (isVideo) DownloadFileType.VIDEO else DownloadFileType.AUDIO
+
+        val thumbnailUrl: String = if (isVideo) {
+            try {
+                val mmr2 = android.media.MediaMetadataRetriever()
+                if (contentUri != null) mmr2.setDataSource(context, contentUri) else mmr2.setDataSource(filePath)
+                val bmp = mmr2.getFrameAtTime(
+                    1_000_000L,
+                    android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                ) ?: mmr2.getFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                mmr2.release()
+                if (bmp != null) {
+                    val thumbFile = File(context.cacheDir, "thumb_$pseudoId.jpg")
+                    thumbFile.outputStream().use {
+                        bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, it)
+                    }
+                    bmp.recycle()
+                    if (thumbFile.exists() && thumbFile.length() > 0) "file://${thumbFile.absolutePath}" else ""
+                } else ""
+            } catch (_: Exception) { "" }
+        } else ""
+
+        downloadDao.insertDownload(
+            DownloadEntity(
+                videoId = pseudoId,
+                title = title,
+                uploader = artist,
+                duration = durationMs / 1000,
+                thumbnailUrl = thumbnailUrl,
+                createdAt = if (lastModified > 0) lastModified else System.currentTimeMillis()
+            )
+        )
+        downloadDao.insertItem(
+            DownloadItemEntity(
+                videoId = pseudoId,
+                fileType = fileType,
+                fileName = displayName,
+                filePath = filePath,
+                format = extension,
+                quality = "Local",
+                mimeType = if (isVideo) "video/mp4" else "audio/mp4",
+                downloadedBytes = fileSize,
+                totalBytes = fileSize,
+                status = DownloadItemStatus.COMPLETED
+            )
+        )
+
+        Log.i(TAG, "scanAndRecoverDownloads: recovered '$displayName' as $pseudoId")
     }
 }

@@ -85,6 +85,7 @@ class MediaLoader(
                 Log.d(TAG, "Resolving media with VideoPlaybackResolver for duration ${finalDuration}s")
                 
                 val mediaSource = createMediaSource(
+                    context = ctx,
                     dataSourceFactory = dataSourceFactory,
                     videoStream = videoStream,
                     audioStream = audioStream,
@@ -134,6 +135,7 @@ class MediaLoader(
     }
     
     private fun createMediaSource(
+        context: Context,
         dataSourceFactory: DataSource.Factory,
         videoStream: VideoStream?,
         audioStream: AudioStream?,
@@ -145,8 +147,13 @@ class MediaLoader(
         localFilePath: String?
     ): MediaSource? {
         return if (localFilePath != null) {
-            ProgressiveMediaSource.Factory(cacheManager?.getProgressiveDataSourceFactory() ?: dataSourceFactory)
-                .createMediaSource(MediaItem.fromUri(android.net.Uri.fromFile(File(localFilePath))))
+            val localUri = if (localFilePath.startsWith("content://") || localFilePath.startsWith("file://")) {
+                android.net.Uri.parse(localFilePath)
+            } else {
+                android.net.Uri.fromFile(File(localFilePath))
+            }
+            ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context))
+                .createMediaSource(MediaItem.fromUri(localUri))
         } else {
             val audio = audioStream ?: return null
             val resolver = VideoPlaybackResolver(

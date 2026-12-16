@@ -77,24 +77,8 @@ fun DownloadSettingsScreen(
         if (uri != null) {
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             try { context.contentResolver.takePersistableUriPermission(uri, flags) } catch (_: Exception) {}
-            val path: String? = runCatching {
-                val docId = DocumentsContract.getTreeDocumentId(uri)
-                val parts = docId.split(":")
-                if (parts.size == 2) {
-                    val volume = parts[0]
-                    val relativePath = parts[1]
-                    if (volume.equals("primary", ignoreCase = true)) {
-                        "${Environment.getExternalStorageDirectory().absolutePath}/$relativePath"
-                    } else {
-                        "/storage/$volume/$relativePath"
-                    }
-                } else null
-            }.getOrNull() ?: uri.path
             coroutineScope.launch {
-                if (!path.isNullOrBlank()) {
-                    try { File(path).mkdirs() } catch (_: Exception) {}
-                    preferences.setDownloadLocation(path)
-                }
+                preferences.setDownloadLocation(uri.toString())
                 showLocationDialog = false
             }
         }
@@ -119,14 +103,17 @@ fun DownloadSettingsScreen(
     val defaultVideoPath = remember {
         try {
             File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                 "NeoTube"
             ).absolutePath
         } catch (e: Exception) {
             "Internal App Storage"
         }
     }
-    val displayPath = downloadLocation ?: defaultVideoPath
+    val displayPath = remember(downloadLocation, defaultVideoPath) {
+        val loc = downloadLocation ?: return@remember defaultVideoPath
+        if (loc.startsWith("content://")) formatSafUriForDisplay(loc) else loc
+    }
     
     // Storage Info
     var freeSpace by remember { mutableStateOf(context.getString(R.string.loading_ellipsis)) }
@@ -135,12 +122,13 @@ fun DownloadSettingsScreen(
 
     LaunchedEffect(downloadLocation) {
         try {
-            val statsPath = downloadLocation 
-                ?: Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES).path
-            val file = File(statsPath)
-            if (!file.exists()) file.mkdirs()
+            val loc = downloadLocation
+            val statsTarget = when {
+                loc == null || loc.startsWith("content://") -> Environment.getExternalStorageDirectory()
+                else -> File(loc).takeIf { it.exists() } ?: Environment.getExternalStorageDirectory()
+            }
             
-            val stat = android.os.StatFs(file.path)
+            val stat = android.os.StatFs(statsTarget.path)
             val available = stat.availableBlocksLong * stat.blockSizeLong
             val total = stat.blockCountLong * stat.blockSizeLong
             
@@ -431,10 +419,17 @@ fun DownloadSettingsScreen(
         val internalPath = remember { File(context.filesDir, "downloads").absolutePath }
 
         val presetPaths = listOfNotNull(downloadsPath, moviesPath, internalPath)
-        val isSafCustomSelected = downloadLocation != null && downloadLocation !in presetPaths
+        val isSafCustomSelected = downloadLocation?.startsWith("content://") == true ||
+            (downloadLocation != null && downloadLocation !in presetPaths)
 
         var showManualDialog by remember { mutableStateOf(false) }
-        var manualPathInput by remember { mutableStateOf(if (isSafCustomSelected) downloadLocation ?: "" else "") }
+        var manualPathInput by remember {
+            mutableStateOf(
+                if (downloadLocation != null && downloadLocation !in presetPaths && downloadLocation?.startsWith("content://") != true) {
+                    downloadLocation ?: ""
+                } else ""
+            )
+        }
 
         BasicAlertDialog(onDismissRequest = { showLocationDialog = false }) {
             Card(
@@ -480,7 +475,8 @@ fun DownloadSettingsScreen(
                     // HELPER COMPOSABLE FOR ROWS
                     @Composable
                     fun PresetRow(label: String, path: String?, isRecommended: Boolean = false) {
-                        val isSelected = path != null && path == downloadLocation || (path == null && downloadLocation == null)
+                        val isSelected = (path != null && path == downloadLocation) ||
+                            (downloadLocation == null && (isRecommended || path == null))
                         
                         val bgColor = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.05f) else Color.Transparent
                         val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
@@ -488,7 +484,11 @@ fun DownloadSettingsScreen(
                         Surface(
                             onClick = {
                                 coroutineScope.launch {
-                                    path?.let { p -> try { File(p).mkdirs() } catch (_: Exception) {} }
+                                    path?.let { p ->
+                                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || p == internalPath) {
+                                            try { File(p).mkdirs() } catch (_: Exception) {}
+                                        }
+                                    }
                                     preferences.setDownloadLocation(path)
                                     showLocationDialog = false
                                 }
@@ -593,8 +593,7 @@ fun DownloadSettingsScreen(
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = if (isSafCustomSelected) downloadLocation ?: stringResource(R.string.location_custom_saf_desc)
-                                           else stringResource(R.string.location_custom_saf_desc),
+                                    text = if (isSafCustomSelected) displayPath else stringResource(R.string.location_custom_saf_desc),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 2,
@@ -698,4 +697,26 @@ fun DownloadSettingsScreen(
         }
     }
 }
+
+private fun formatSafUriForDisplay(uriString: String): String {
+    return try {
+        val uri = Uri.parse(uriString)
+        val docId = DocumentsContract.getTreeDocumentId(uri)
+        val parts = docId.split(":", limit = 2)
+        if (parts.size == 2) {
+            val volume = parts[0]
+            val rel = parts[1].trimStart('/')
+            if (volume.equals("primary", ignoreCase = true)) {
+                if (rel.isEmpty()) "Internal Storage" else rel
+            } else {
+                if (rel.isEmpty()) volume else "$volume/$rel"
+            }
+        } else {
+            docId
+        }
+    } catch (_: Exception) {
+        Uri.decode(uriString.substringAfterLast('/'))
+    }
+}
+
 
