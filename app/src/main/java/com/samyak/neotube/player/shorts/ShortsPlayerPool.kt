@@ -327,6 +327,7 @@ class ShortsPlayerPool private constructor() {
 
         val videoUrl = playerVideoUrls[slot] ?: return
         val wasPlaying = player.isPlaying || player.playWhenReady
+        val position = player.currentPosition
 
         player.stop()
         player.clearMediaItems()
@@ -334,6 +335,7 @@ class ShortsPlayerPool private constructor() {
 
         preparePlayerInternal(player, videoUrl, newAudioUrl)
         player.playWhenReady = wasPlaying
+        if (position > 0L) player.seekTo(position)
         player.repeatMode = Player.REPEAT_MODE_ONE
     }
 

@@ -60,6 +60,22 @@ class EnhancedPlayerManager private constructor() {
                 instance ?: EnhancedPlayerManager().also { instance = it }
             }
         }
+
+        internal fun findAudioTrackIndex(streams: List<AudioStream>, target: AudioStream?): Int {
+            if (target == null || streams.isEmpty()) return 0
+            streams.indexOfFirst { it.content == target.content }.takeIf { it >= 0 }?.let { return it }
+            target.audioTrackId?.takeIf { it.isNotBlank() }?.let { id ->
+                streams.indexOfFirst { it.audioTrackId == id }.takeIf { it >= 0 }?.let { return it }
+            }
+            target.audioTrackName?.takeIf { it.isNotBlank() }?.let { name ->
+                streams.indexOfFirst { it.audioTrackName == name }.takeIf { it >= 0 }?.let { return it }
+            }
+            target.audioLocale?.language?.takeIf { it.isNotBlank() }?.let { lang ->
+                streams.indexOfFirst { it.audioLocale?.language.equals(lang, ignoreCase = true) }
+                    .takeIf { it >= 0 }?.let { return it }
+            }
+            return 0
+        }
     }
     
     // Core player components
@@ -78,6 +94,7 @@ class EnhancedPlayerManager private constructor() {
     private var availableSubtitles: List<SubtitlesStream> = emptyList()
     private var currentVideoStream: VideoStream? = null
     private var currentAudioStream: AudioStream? = null
+    private var manualAudioTrackSelected = false
     private var selectedSubtitleIndex: Int? = null
     
     // Duration and manifest info
@@ -433,7 +450,7 @@ class EnhancedPlayerManager private constructor() {
             availableAudioTracks = StreamProcessor.toAudioTrackOptions(availableAudioStreams),
             availableSubtitles = StreamProcessor.toSubtitleOptions(subtitles),
             currentQuality = if (isAutoMode) 0 else (currentVideoStream?.height ?: 0),
-            currentAudioTrack = availableAudioStreams.indexOf(currentAudioStream).coerceAtLeast(0)
+            currentAudioTrack = findAudioTrackIndex(availableAudioStreams, currentAudioStream)
         )
 
         // Wait for surface to be ready
@@ -457,6 +474,7 @@ class EnhancedPlayerManager private constructor() {
         playbackTracker?.reset()
         currentVideoStream = null
         currentAudioStream = null
+        manualAudioTrackSelected = false
         currentDashManifestUrl = null
         currentHlsUrl = null
         selectedSubtitleIndex = null
@@ -496,6 +514,8 @@ class EnhancedPlayerManager private constructor() {
         }
 
         val audio = audioStream ?: availableAudioStreams.firstOrNull() ?: return
+        val effectiveDashUrl = if (manualAudioTrackSelected) null else currentDashManifestUrl
+        val effectiveHlsUrl = if (manualAudioTrackSelected) null else currentHlsUrl
         mediaLoader?.loadMedia(
             player = player,
             context = appContext,
@@ -503,8 +523,8 @@ class EnhancedPlayerManager private constructor() {
             audioStream = audio,
             availableVideoStreams = availableVideoStreams,
             currentVideoStream = currentVideoStream,
-            dashManifestUrl = currentDashManifestUrl,
-            hlsUrl = currentHlsUrl,
+            dashManifestUrl = effectiveDashUrl,
+            hlsUrl = effectiveHlsUrl,
             durationSeconds = currentDurationSeconds,
             currentDurationSeconds = currentDurationSeconds,
             preservePosition = preservePosition,
@@ -692,13 +712,25 @@ class EnhancedPlayerManager private constructor() {
     
     fun switchAudioTrack(index: Int) {
         if (index in availableAudioStreams.indices) {
-            currentAudioStream = availableAudioStreams[index]
+            val selected = availableAudioStreams[index]
+            if (currentAudioStream?.content == selected.content && _playerState.value.currentAudioTrack == index) {
+                return
+            }
             val position = player?.currentPosition ?: 0L
-            val wasPlaying = player?.isPlaying ?: false
-            loadMediaInternal(currentVideoStream, currentAudioStream)
-            player?.seekTo(position)
-            if (wasPlaying) player?.play()
-            _playerState.value = _playerState.value.copy(currentAudioTrack = index)
+            val wasPlaying = player?.isPlaying ?: (player?.playWhenReady ?: false)
+            currentAudioStream = selected
+            // Bypass native DASH/HLS manifests so the chosen audio stream is actually merged.
+            manualAudioTrackSelected = true
+            loadMediaInternal(
+                videoStream = currentVideoStream,
+                audioStream = selected,
+                preservePosition = position.takeIf { it > 0L }
+            )
+            player?.playWhenReady = wasPlaying
+            _playerState.value = _playerState.value.copy(
+                currentAudioTrack = index,
+                playWhenReady = wasPlaying
+            )
         }
     }
 
