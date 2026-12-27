@@ -79,6 +79,7 @@
                 <data android:pathPrefix="/user" />
                 <data android:pathPrefix="/results" />
                 <data android:pathPrefix="/shorts" />
+                <data android:pathPrefix="/live" />
             </intent-filter>
 
             <intent-filter android:autoVerify="true">

@@ -74,6 +74,7 @@ class VideoPlayerViewModel @Inject constructor(
     
     private val navigationHistory = mutableListOf<String>()
     private var currentHistoryIndex = -1
+    private var loadInfoJob: kotlinx.coroutines.Job? = null
     
     private val _canGoPrevious = MutableStateFlow(false)
     val canGoPrevious: StateFlow<Boolean> = _canGoPrevious.asStateFlow()
@@ -243,6 +244,8 @@ class VideoPlayerViewModel @Inject constructor(
      * This should be called when the video player is dismissed.
      */
     fun clearVideo() {
+        loadInfoJob?.cancel()
+        loadInfoJob = null
         EnhancedPlayerManager.getInstance().stop()
         EnhancedPlayerManager.getInstance().clearAll()
         GlobalPlayerState.setCurrentVideo(null)
@@ -442,7 +445,8 @@ class VideoPlayerViewModel @Inject constructor(
             localFileVideoId = null
         )
         
-        viewModelScope.launch(PerformanceDispatcher.networkIO) {
+        loadInfoJob?.cancel()
+        loadInfoJob = viewModelScope.launch(PerformanceDispatcher.networkIO) {
             Log.d("VideoPlayerViewModel", "Starting loadVideoInfo for $videoId")
             var isOfflineAvailable = false
             
@@ -615,7 +619,8 @@ class VideoPlayerViewModel @Inject constructor(
                         )
 
                         // PARALLEL FETCH: Channel info and stream sizes simultaneously
-                        viewModelScope.launch(PerformanceDispatcher.networkIO) {
+                        loadInfoJob?.cancel()
+        loadInfoJob = viewModelScope.launch(PerformanceDispatcher.networkIO) {
                             supervisorScope {
                                 // Fetch channel info
                                 val channelDeferred = async(PerformanceDispatcher.networkIO) {
@@ -762,6 +767,7 @@ class VideoPlayerViewModel @Inject constructor(
                     }
                 }
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 Log.e("VideoPlayerViewModel", "Exception loading video $videoId", e)
                 
                 if (isOfflineAvailable) {

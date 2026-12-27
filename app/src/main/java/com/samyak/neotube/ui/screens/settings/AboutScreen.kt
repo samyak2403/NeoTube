@@ -142,6 +142,13 @@ fun AboutScreen(
                         subtitle = "samyakkamble2408@gmail.com",
                         onClick = { openUrl(context, "mailto:samyakkamble2408@gmail.com") }
                     )
+                    AboutRowDivider()
+                    AboutRowWithPainter(
+                        iconPainter = painterResource(id = R.drawable.ic_github),
+                        title = "Fork of Flow",
+                        subtitle = "github.com/A-EDev/Flow",
+                        onClick = { openUrl(context, "https://github.com/A-EDev/Flow") }
+                    )
                 }
             }
 

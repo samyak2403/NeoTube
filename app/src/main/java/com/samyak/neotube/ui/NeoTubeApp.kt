@@ -193,18 +193,23 @@ fun NeoTubeApp(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
+        val navBarExtraBottomPadding by animateDpAsState(
+            targetValue = if (!isInPipMode && showBottomNav.value && isNavScrolledVisible) bottomNavContentHeightDp else 0.dp,
+            animationSpec = tween(durationMillis = 220),
+            label = "contentNavPadding"
+        )
         Scaffold(
             modifier = Modifier.fillMaxSize(),
-            snackbarHost = { androidx.compose.material3.SnackbarHost(hostState = snackbarHostState) },
+            snackbarHost = {
+                androidx.compose.material3.SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier.padding(bottom = navBarExtraBottomPadding.coerceAtLeast(0.dp))
+                )
+            },
             containerColor = if (isInPipMode) androidx.compose.ui.graphics.Color.Black else androidx.compose.material3.MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets.systemBars,
             bottomBar = {} 
         ) { paddingValues ->
-            val navBarExtraBottomPadding by animateDpAsState(
-                targetValue = if (!isInPipMode && showBottomNav.value && isNavScrolledVisible) bottomNavContentHeightDp else 0.dp,
-                animationSpec = tween(durationMillis = 220),
-                label = "contentNavPadding"
-            )
             Box(
                 modifier = Modifier
                     .padding(if (isInPipMode) PaddingValues(0.dp) else paddingValues)

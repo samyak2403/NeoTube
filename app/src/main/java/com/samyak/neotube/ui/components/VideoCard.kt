@@ -63,6 +63,19 @@ import kotlinx.coroutines.flow.collectLatest
 private const val AVATAR_TAG = "ChannelAvatarImage"
 
 @Composable
+fun rememberDeArrowResult(videoId: String): DeArrowResult? {
+    val context = LocalContext.current
+    val playerPrefs = remember { PlayerPreferences(context) }
+    val deArrowEnabled by playerPrefs.deArrowEnabled.collectAsState(initial = false)
+    val deArrowResult by produceState<DeArrowResult?>(
+        initialValue = null, key1 = videoId, key2 = deArrowEnabled
+    ) {
+        value = if (deArrowEnabled) DeArrowRepository.getDeArrowResult(videoId) else null
+    }
+    return deArrowResult
+}
+
+@Composable
 fun VideoCard(
     video: Video,
     modifier: Modifier = Modifier,
@@ -79,13 +92,7 @@ fun VideoCard(
         }
     }
 
-    val playerPrefs = remember { PlayerPreferences(context) }
-    val deArrowEnabled by playerPrefs.deArrowEnabled.collectAsState(initial = false)
-    val deArrowResult by produceState<DeArrowResult?>(
-        initialValue = null, key1 = video.id, key2 = deArrowEnabled
-    ) {
-        value = if (deArrowEnabled) DeArrowRepository.getDeArrowResult(video.id) else null
-    }
+    val deArrowResult = rememberDeArrowResult(video.id)
     val displayTitle = deArrowResult?.title ?: video.title
     val displayThumbnailUrl = deArrowResult?.thumbnailUrl ?: video.thumbnailUrl
     val interactionSource = remember { MutableInteractionSource() }
@@ -251,13 +258,7 @@ fun VideoCardHorizontal(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
-    val playerPrefs = remember { PlayerPreferences(context) }
-    val deArrowEnabled by playerPrefs.deArrowEnabled.collectAsState(initial = false)
-    val deArrowResult by produceState<DeArrowResult?>(
-        initialValue = null, key1 = video.id, key2 = deArrowEnabled
-    ) {
-        value = if (deArrowEnabled) DeArrowRepository.getDeArrowResult(video.id) else null
-    }
+    val deArrowResult = rememberDeArrowResult(video.id)
     val displayTitle = deArrowResult?.title ?: video.title
     val displayThumbnailUrl = deArrowResult?.thumbnailUrl ?: video.thumbnailUrl
     val watchProgress by produceState<Float?>(initialValue = null, video.id) {
@@ -409,13 +410,7 @@ fun VideoCardFullWidth(
     }
 
     // DeArrow: replace clickbait titles and thumbnails if enabled
-    val playerPrefsFullWidth = remember { PlayerPreferences(context) }
-    val deArrowEnabledFullWidth by playerPrefsFullWidth.deArrowEnabled.collectAsState(initial = false)
-    val deArrowResultFullWidth by produceState<DeArrowResult?>(
-        initialValue = null, key1 = video.id, key2 = deArrowEnabledFullWidth
-    ) {
-        value = if (deArrowEnabledFullWidth) DeArrowRepository.getDeArrowResult(video.id) else null
-    }
+    val deArrowResultFullWidth = rememberDeArrowResult(video.id)
     val displayTitle = deArrowResultFullWidth?.title ?: video.title
     val displayThumbnailUrl = deArrowResultFullWidth?.thumbnailUrl ?: video.thumbnailUrl
 
@@ -599,13 +594,7 @@ fun CompactVideoCard(
     }
 
     // DeArrow: replace clickbait titles and thumbnails if enabled
-    val playerPrefsCompact = remember { PlayerPreferences(context) }
-    val deArrowEnabledCompact by playerPrefsCompact.deArrowEnabled.collectAsState(initial = false)
-    val deArrowResultCompact by produceState<DeArrowResult?>(
-        initialValue = null, key1 = video.id, key2 = deArrowEnabledCompact
-    ) {
-        value = if (deArrowEnabledCompact) DeArrowRepository.getDeArrowResult(video.id) else null
-    }
+    val deArrowResultCompact = rememberDeArrowResult(video.id)
     val displayTitle = deArrowResultCompact?.title ?: video.title
     val displayThumbnailUrl = deArrowResultCompact?.thumbnailUrl ?: video.thumbnailUrl
 
@@ -985,11 +974,13 @@ fun ShortsCard(
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.SemiBold
         )
-        Text(
-            text = stringResource(R.string.views_template, formatViewCount(video.viewCount)),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.extendedColors.textSecondary
-        )
+        if (video.viewCount >= 0L) {
+            Text(
+                text = stringResource(R.string.views_template, formatViewCount(video.viewCount)),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.extendedColors.textSecondary
+            )
+        }
     }
 
     if (showQuickActions) {

@@ -53,6 +53,7 @@ import androidx.compose.ui.geometry.Size
 import com.samyak.neotube.data.model.SponsorBlockSegment
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
@@ -90,7 +91,8 @@ fun SeekbarWithPreview(
     var showPreview by remember { mutableStateOf(false) }
     var previewPosition by remember { mutableFloatStateOf(0f) }
     var previewBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
-    val primaryColor = MaterialTheme.colorScheme.primary
+    val rawPrimary = MaterialTheme.colorScheme.primary
+    val primaryColor = if (rawPrimary.luminance() < 0.2f) Color.White else rawPrimary
     val density = LocalDensity.current
     
     var sliderWidth by remember { mutableFloatStateOf(0f) }

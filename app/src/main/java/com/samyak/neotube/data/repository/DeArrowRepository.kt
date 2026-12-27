@@ -6,12 +6,14 @@ import com.samyak.neotube.data.model.DeArrowResult
 import com.samyak.neotube.data.model.DeArrowThumbnail
 import com.samyak.neotube.data.model.DeArrowTitle
 import com.google.gson.Gson
+import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.net.URLEncoder
 
 /**
  * Fetches DeArrow branding data from the SponsorBlock API.
@@ -50,20 +52,22 @@ object DeArrowRepository {
         cache.get(videoId)?.let { return@withContext it.value }
 
         val result = try {
+            val encodedId = URLEncoder.encode(videoId, "UTF-8")
             val request = Request.Builder()
-                .url("$BRANDING_BASE_URL/$videoId")
+                .url("$BRANDING_BASE_URL?videoID=$encodedId")
                 .header("User-Agent", "NeoTubeYouTube/1.0")
                 .build()
 
-            val response = client.newCall(request).execute()
-            if (!response.isSuccessful) {
-                null
-            } else {
-                val body = response.body?.string()
-                if (body.isNullOrBlank()) {
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
                     null
                 } else {
-                    parseResponse(body, videoId)
+                    val body = response.body?.string()
+                    if (body.isNullOrBlank()) {
+                        null
+                    } else {
+                        parseResponse(body, videoId)
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -74,13 +78,19 @@ object DeArrowRepository {
         result
     }
 
-    private fun parseResponse(json: String, videoId: String): DeArrowResult? {
+    internal fun parseResponse(json: String, videoId: String): DeArrowResult? {
         return try {
-            val mapType = object : TypeToken<Map<String, JsonObject>>() {}.type
-            val map: Map<String, JsonObject> = gson.fromJson(json, mapType)
-            val videoObject = map[videoId] ?: return null
-
-            val content = gson.fromJson(videoObject, DeArrowContent::class.java)
+            val element = gson.fromJson(json, JsonElement::class.java)
+            if (element == null || !element.isJsonObject) return null
+            val obj = element.asJsonObject
+            // /api/branding?videoID=<id> returns a DeArrowContent object directly;
+            // hash-prefix endpoints wrap it in { "<videoId>": DeArrowContent }.
+            val contentObj = if (obj.has("titles") || obj.has("thumbnails")) {
+                obj
+            } else {
+                obj.getAsJsonObject(videoId) ?: return null
+            }
+            val content = gson.fromJson(contentObj, DeArrowContent::class.java) ?: return null
             extractResult(content, videoId)
         } catch (e: Exception) {
             null

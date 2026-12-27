@@ -1285,6 +1285,9 @@ private fun SearchVideoCard(
         spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessHigh),
         label = "sc"
     )
+    val deArrow = rememberDeArrowResult(video.id)
+    val displayTitle = deArrow?.title ?: video.title
+    val displayThumbnail = deArrow?.thumbnailUrl ?: video.thumbnailUrl
 
     Column(
         modifier = modifier
@@ -1300,7 +1303,7 @@ private fun SearchVideoCard(
                 .background(MaterialTheme.colorScheme.surfaceVariant)
         ) {
             AsyncImage(
-                video.thumbnailUrl, video.title, Modifier.fillMaxSize(),
+                displayThumbnail, displayTitle, Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
             )
 
@@ -1402,7 +1405,7 @@ private fun SearchVideoCard(
             )
             Column(Modifier.weight(1f)) {
                 Text(
-                    video.title,
+                    displayTitle,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold, maxLines = 2,
                     overflow = TextOverflow.Ellipsis, lineHeight = 18.sp,
@@ -1420,13 +1423,15 @@ private fun SearchVideoCard(
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    Dot()
-                    Text(
-                        formatViewCount(video.viewCount),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
-                    )
+                    if (video.viewCount >= 0L) {
+                        Dot()
+                        Text(
+                            formatViewCount(video.viewCount),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
                     if (video.uploadDate.isNotBlank()) {
                         Dot()
                         Text(
@@ -1449,6 +1454,10 @@ private fun SearchVideoCardCompact(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val deArrow = rememberDeArrowResult(video.id)
+    val displayTitle = deArrow?.title ?: video.title
+    val displayThumbnail = deArrow?.thumbnailUrl ?: video.thumbnailUrl
+
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
@@ -1462,7 +1471,7 @@ private fun SearchVideoCardCompact(
                 .background(MaterialTheme.colorScheme.surfaceVariant)
         ) {
             AsyncImage(
-                video.thumbnailUrl, video.title, Modifier.fillMaxSize(),
+                displayThumbnail, displayTitle, Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
             )
             Surface(
@@ -1485,7 +1494,7 @@ private fun SearchVideoCardCompact(
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            video.title,
+            displayTitle,
             style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.SemiBold,
             maxLines = 2,

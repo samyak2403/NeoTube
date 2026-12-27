@@ -147,5 +147,5 @@ If you appreciate NeoTube and want to support ongoing development:
 
 ## License & Attribution
 
-- **NeoTube** is licensed under the [GNU General Public License v3.0 (GPLv3)](LICENSE).
+- **NeoTube** is a fork of [Flow](https://github.com/A-EDev/Flow) by A-EDev, licensed under the [GNU General Public License v3.0 (GPLv3)](LICENSE).
 - Powered by the incredible open-source [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor) project.

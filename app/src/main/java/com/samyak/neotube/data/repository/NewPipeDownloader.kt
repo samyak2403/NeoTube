@@ -83,7 +83,7 @@ class NewPipeDownloader private constructor(context: Context) : Downloader() {
             response.message,
             responseHeaders,
             responseString,
-            url 
+            response.request.url.toString()
         )
     }
 }

@@ -314,14 +314,15 @@ class MainActivity : ComponentActivity() {
 
         val videoId = if (data != null && intent.action == Intent.ACTION_VIEW) {
             val urlString = data.toString()
-            if (urlString.contains("shorts/")) {
+            if (urlString.contains("/shorts/")) {
                 _isDeeplinkShort.value = true
             }
             extractVideoId(urlString)
-        } else if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+        } else if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
-            if (sharedText != null) {
-                if (sharedText.contains("shorts/")) {
+                ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
+            if (!sharedText.isNullOrBlank()) {
+                if (sharedText.contains("/shorts/")) {
                     _isDeeplinkShort.value = true
                 }
                 extractVideoId(sharedText)
@@ -354,19 +355,29 @@ class MainActivity : ComponentActivity() {
         _isDeeplinkShort.value = false
     }
 
-    private fun extractVideoId(url: String): String? {
-        val patterns = listOf(
-            Regex("v=([^&]+)"),
-            Regex("shorts/([^/?]+)"),
-            Regex("youtu.be/([^/?]+)"),
-            Regex("embed/([^/?]+)"),
-            Regex("v/([^/?]+)")
+    private fun extractVideoId(input: String): String? = extractVideoIdFromText(input)
+
+    companion object {
+        private val VIDEO_ID_PATTERNS = listOf(
+            Regex("""[?&]v=([A-Za-z0-9_-]{11})(?:[&#\s]|$)"""),
+            Regex("""(?:youtu\.be|youtube\.com|youtube-nocookie\.com)/(?:shorts|live|embed|v)/([A-Za-z0-9_-]{11})(?:[/?#&\s]|$)"""),
+            Regex("""youtu\.be/([A-Za-z0-9_-]{11})(?:[/?#&\s]|$)"""),
+            Regex("""[?&]v=([^&#\s]+)"""),
+            Regex("""(?:shorts|live|embed|v)/([^/?#&\s]+)"""),
+            Regex("""youtu\.be/([^/?#&\s]+)""")
         )
-        for (pattern in patterns) {
-            val match = pattern.find(url)
-            if (match != null) return match.groupValues[1]
+
+        internal fun extractVideoIdFromText(input: String): String? {
+            val trimmed = input.trim()
+            if (trimmed.isEmpty()) return null
+            for (pattern in VIDEO_ID_PATTERNS) {
+                val match = pattern.find(trimmed)
+                if (match != null) {
+                    return match.groupValues[1].trim().ifEmpty { null }
+                }
+            }
+            return null
         }
-        return url.substringAfterLast("/").substringBefore("?").ifEmpty { null }
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {

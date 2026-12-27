@@ -15,4 +15,4 @@ Features:
 • Subtitles & Customization: Extensive subtitle formatting and dynamic Material You theme styles.
 • NewPipe Import/Export: Easily migrate subscriptions and playlists without account lock-in.
 
-NeoTube is 100% free and open-source software (FOSS) licensed under the GNU General Public License v3.0 (GPLv3).
+NeoTube is a fork of Flow (https://github.com/A-EDev/Flow) and is 100% free and open-source software (FOSS) licensed under the GNU General Public License v3.0 (GPLv3).

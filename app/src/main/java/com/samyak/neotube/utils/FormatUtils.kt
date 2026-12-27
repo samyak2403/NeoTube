@@ -46,17 +46,22 @@ fun formatTimeAgo(dateString: String?): String {
         "yyyy-MM-dd'T'HH:mm:ss.SSSX",
         "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
         "yyyy-MM-dd'T'HH:mm:ss",
-        "yyyy-MM-dd"
+        "yyyy-MM-dd",
+        "MMM dd, yyyy"
     )
 
-    var date: java.util.Date? = null
-    for (format in formats) {
-        try {
-            val sdf = java.text.SimpleDateFormat(format, java.util.Locale.US)
-            sdf.timeZone = java.util.TimeZone.getTimeZone("UTC")
-            date = sdf.parse(dateString)
-            if (date != null) break
-        } catch (e: Exception) {}
+    var date: java.util.Date? = dateString.trim().toLongOrNull()?.takeIf { it > 1_000_000_000_000L }?.let {
+        java.util.Date(it)
+    }
+    if (date == null) {
+        for (format in formats) {
+            try {
+                val sdf = java.text.SimpleDateFormat(format, java.util.Locale.US)
+                sdf.timeZone = java.util.TimeZone.getTimeZone("UTC")
+                date = sdf.parse(dateString)
+                if (date != null) break
+            } catch (e: Exception) {}
+        }
     }
     
     if (date == null) return dateString

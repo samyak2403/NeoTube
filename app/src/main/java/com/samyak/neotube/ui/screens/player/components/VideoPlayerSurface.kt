@@ -73,7 +73,13 @@ fun VideoPlayerSurface(
                     Log.d("EnhancedVideoPlayer", "Surface destroyed for video ${video.id}")
                     EnhancedPlayerManager.getInstance().detachVideoSurface(holder)
                 }
-            }.also { surfaceView.holder.addCallback(it) }
+            }.also { cb ->
+                surfaceView.holder.addCallback(cb)
+                val existingSurface = surfaceView.holder.surface
+                if (existingSurface != null && existingSurface.isValid) {
+                    EnhancedPlayerManager.getInstance().attachVideoSurface(surfaceView.holder, forceAttach = true)
+                }
+            }
         } else null
 
         onDispose {

@@ -707,7 +707,7 @@ class VideoDownloadManager @Inject constructor(
                 thumbnailUrl = dwi.download.thumbnailUrl,
                 duration = dwi.download.duration.toInt(),
                 viewCount = 0,
-                uploadDate = dwi.download.createdAt.toString(),
+                uploadDate = formatDownloadDate(dwi.download.createdAt),
                 description = "Downloaded locally"
             ),
             filePath = dwi.primaryFilePath ?: "",
@@ -717,6 +717,12 @@ class VideoDownloadManager @Inject constructor(
             quality = dwi.items.firstOrNull()?.quality ?: "Unknown",
             isAudioOnly = dwi.isAudioOnly
         )
+    }
+
+    private fun formatDownloadDate(timestampMillis: Long): String {
+        if (timestampMillis <= 0L) return ""
+        return java.text.SimpleDateFormat("MMM dd, yyyy", java.util.Locale.getDefault())
+            .format(java.util.Date(timestampMillis))
     }
 
     /** Generate a safe filename from title and quality.

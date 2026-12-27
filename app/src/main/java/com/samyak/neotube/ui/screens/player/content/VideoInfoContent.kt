@@ -36,6 +36,7 @@ import com.samyak.neotube.ui.screens.player.VideoPlayerUiState
 import com.samyak.neotube.ui.screens.player.VideoPlayerViewModel
 import com.samyak.neotube.data.model.Comment
 import com.samyak.neotube.ui.components.VideoInfoSection
+import com.samyak.neotube.ui.components.rememberDeArrowResult
 import com.samyak.neotube.ui.screens.player.state.PlayerScreenState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -145,7 +146,7 @@ fun VideoInfoContent(
 
     VideoInfoSection(
         video = video,
-        title = uiState.streamInfo?.name ?: video.title,
+        title = rememberDeArrowResult(video.id)?.title ?: (uiState.streamInfo?.name ?: video.title),
         viewCount = uiState.streamInfo?.viewCount ?: video.viewCount,
         uploadDate = uiState.streamInfo?.uploadDate?.let { 
             try { 

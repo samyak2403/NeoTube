@@ -253,10 +253,26 @@ class YouTubeRepository @Inject constructor(
             val url = "https://www.youtube.com/watch?v=$videoId"
             StreamInfo.getInfo(service, url)
         } catch (e: Exception) {
-            // NewPipe "The page needs to be reloaded" error handling
-            // This often happens due to stale internal state or specific YouTube bot identifiers
             val isReloadError = e.message?.contains("page needs to be reloaded", ignoreCase = true) == true ||
                                (e is org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException && e.message?.contains("reloaded") == true)
+            val isRetryableUnavailable =
+                e is org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException ||
+                (e is org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException &&
+                    e !is org.schabi.newpipe.extractor.exceptions.PrivateContentException &&
+                    e !is org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException &&
+                    e !is org.schabi.newpipe.extractor.exceptions.GeographicRestrictionException &&
+                    e !is org.schabi.newpipe.extractor.exceptions.PaidContentException &&
+                    e !is org.schabi.newpipe.extractor.exceptions.YoutubeMusicPremiumContentException &&
+                    e !is org.schabi.newpipe.extractor.exceptions.AccountTerminatedException)
+
+            // NewPipe v0.27+ only queries VISIONOS, which returns UNPLAYABLE for Kids and some other videos.
+            if (isReloadError || isRetryableUnavailable) {
+                Log.w(TAG, "Primary extraction failed for $videoId (${e.javaClass.simpleName}: ${e.message}). Trying IOS fallback...")
+                fetchStreamInfoViaIosFallback(videoId)?.let { fallbackInfo ->
+                    Log.d(TAG, "IOS fallback succeeded for $videoId")
+                    return@withContext fallbackInfo
+                }
+            }
 
             if (isReloadError) {
                 Log.w("YouTubeRepository", "Hit 'page needs to be reloaded' error for $videoId. Retrying with fresh state...")
@@ -283,6 +299,66 @@ class YouTubeRepository @Inject constructor(
                 Log.e("YouTubeRepository", "Error getting stream info for $videoId: ${e.message}", e)
                 throw e
             }
+        }
+    }
+
+    private fun fetchStreamInfoViaIosFallback(videoId: String): StreamInfo? {
+        return try {
+            val downloader = NewPipe.getDownloader() ?: return null
+            val clientObj = com.google.gson.JsonObject().apply {
+                addProperty("clientName", IOS_CLIENT_NAME)
+                addProperty("clientVersion", IOS_CLIENT_VERSION)
+                addProperty("deviceMake", "Apple")
+                addProperty("deviceModel", "iPhone16,2")
+                addProperty("osName", "iPhone")
+                addProperty("osVersion", "18.2.22C152")
+                addProperty("hl", "en")
+                addProperty("gl", "US")
+            }
+            val headers = mapOf(
+                "Content-Type" to listOf("application/json"),
+                "X-Goog-Api-Format-Version" to listOf("2"),
+                "User-Agent" to listOf(IOS_USER_AGENT)
+            )
+            // Fetch visitorData to avoid LOGIN_REQUIRED bot checks on the player endpoint.
+            try {
+                val vdBody = com.google.gson.JsonObject().apply {
+                    add("context", com.google.gson.JsonObject().apply { add("client", clientObj.deepCopy()) })
+                }.toString().toByteArray(Charsets.UTF_8)
+                val vdResponse = downloader.postWithContentTypeJson(
+                    "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false",
+                    mapOf("User-Agent" to listOf(IOS_USER_AGENT)),
+                    vdBody
+                )
+                val vdJson = com.google.gson.JsonParser.parseString(vdResponse.responseBody()).asJsonObject
+                val visitorData = vdJson.getAsJsonObject("responseContext")?.get("visitorData")?.asString
+                if (!visitorData.isNullOrBlank()) {
+                    clientObj.addProperty("visitorData", visitorData)
+                }
+            } catch (vdEx: Exception) {
+                Log.w(TAG, "IOS fallback visitorData fetch failed for $videoId: ${vdEx.message}")
+            }
+
+            val body = com.google.gson.JsonObject().apply {
+                add("context", com.google.gson.JsonObject().apply { add("client", clientObj) })
+                addProperty("videoId", videoId)
+                addProperty("contentCheckOk", true)
+                addProperty("racyCheckOk", true)
+            }.toString().toByteArray(Charsets.UTF_8)
+
+            val response = downloader.post(
+                "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false&id=$videoId",
+                headers,
+                body
+            )
+            if (response.responseCode() !in 200..299) {
+                Log.w(TAG, "IOS fallback HTTP ${response.responseCode()} for $videoId")
+                return null
+            }
+            parsePlayerResponseToStreamInfo(response.responseBody(), videoId, service.serviceId)
+        } catch (e: Exception) {
+            Log.w(TAG, "IOS fallback failed for $videoId: ${e.message}")
+            null
         }
     }
 
@@ -863,6 +939,10 @@ class YouTubeRepository @Inject constructor(
     }
     
     companion object {
+        private const val IOS_CLIENT_NAME = "IOS"
+        private const val IOS_CLIENT_VERSION = "20.51.39"
+        private const val IOS_USER_AGENT = "com.google.ios.youtube/20.51.39 (iPhone16,2; U; CPU iOS 18_2 like Mac OS X;)"
+
         @Volatile
         private var instance: YouTubeRepository? = null
 
@@ -874,6 +954,176 @@ class YouTubeRepository @Inject constructor(
 
         fun getInstance(): YouTubeRepository {
             return instance ?: error("YouTubeRepository not initialized. Call getInstance(playerPreferences) first.")
+        }
+
+        internal fun parsePlayerResponseToStreamInfo(
+            json: String,
+            videoId: String,
+            serviceId: Int = 0
+        ): StreamInfo? {
+            val root = try {
+                com.google.gson.JsonParser.parseString(json).asJsonObject
+            } catch (_: Exception) {
+                return null
+            }
+
+            val status = root.getAsJsonObject("playabilityStatus")?.get("status")?.asString
+            if (!status.equals("OK", ignoreCase = true)) return null
+
+            val streamingData = root.getAsJsonObject("streamingData") ?: return null
+            val videoDetails = root.getAsJsonObject("videoDetails")
+            val isLive = videoDetails?.get("isLive")?.asBoolean == true ||
+                (videoDetails?.get("isLiveContent")?.asBoolean == true &&
+                    (videoDetails.get("lengthSeconds")?.asString?.toLongOrNull() ?: 0L) == 0L)
+
+            val videoStreams = mutableListOf<org.schabi.newpipe.extractor.stream.VideoStream>()
+            val videoOnlyStreams = mutableListOf<org.schabi.newpipe.extractor.stream.VideoStream>()
+            val audioStreams = mutableListOf<org.schabi.newpipe.extractor.stream.AudioStream>()
+
+            fun parseFormat(obj: com.google.gson.JsonObject, isMuxed: Boolean) {
+                val streamUrl = obj.get("url")?.asString?.takeIf { it.isNotBlank() } ?: return
+                val itag = obj.get("itag")?.asInt ?: return
+                val mimeFull = obj.get("mimeType")?.asString ?: return
+                val baseMime = mimeFull.substringBefore(';').trim()
+                val codec = Regex("""codecs="([^"]+)"""").find(mimeFull)?.groupValues?.getOrNull(1)
+                val mediaFormat = org.schabi.newpipe.extractor.MediaFormat.getFromMimeType(baseMime)
+                val itagItem = try {
+                    org.schabi.newpipe.extractor.services.youtube.ItagItem.getItag(itag)
+                } catch (_: Exception) {
+                    null
+                }
+                val bitrate = obj.get("bitrate")?.asInt ?: 0
+                val contentLength = obj.get("contentLength")?.asString?.toLongOrNull() ?: -1L
+                val approxDurationMs = obj.get("approxDurationMs")?.asString?.toLongOrNull() ?: -1L
+                val initRange = obj.getAsJsonObject("initRange")
+                val indexRange = obj.getAsJsonObject("indexRange")
+
+                fun populateCommonItag(it: org.schabi.newpipe.extractor.services.youtube.ItagItem) {
+                    if (!codec.isNullOrBlank()) it.codec = codec
+                    if (bitrate > 0) it.bitrate = bitrate
+                    if (contentLength > 0) it.contentLength = contentLength
+                    if (approxDurationMs > 0) it.approxDurationMs = approxDurationMs
+                    initRange?.get("start")?.asString?.toIntOrNull()?.let { s -> it.initStart = s }
+                    initRange?.get("end")?.asString?.toIntOrNull()?.let { e -> it.initEnd = e }
+                    indexRange?.get("start")?.asString?.toIntOrNull()?.let { s -> it.indexStart = s }
+                    indexRange?.get("end")?.asString?.toIntOrNull()?.let { e -> it.indexEnd = e }
+                }
+
+                if (baseMime.startsWith("video/")) {
+                    val height = obj.get("height")?.asInt ?: 0
+                    val resolution = obj.get("qualityLabel")?.asString?.takeIf { it.isNotBlank() }
+                        ?: if (height > 0) "${height}p" else ""
+                    val stream = org.schabi.newpipe.extractor.stream.VideoStream.Builder()
+                        .setId(itag.toString())
+                        .setContent(streamUrl, true)
+                        .setMediaFormat(mediaFormat)
+                        .setDeliveryMethod(org.schabi.newpipe.extractor.stream.DeliveryMethod.PROGRESSIVE_HTTP)
+                        .setIsVideoOnly(!isMuxed)
+                        .setResolution(resolution)
+                        .apply {
+                            itagItem?.let {
+                                populateCommonItag(it)
+                                if (height > 0) it.height = height
+                                obj.get("width")?.asInt?.let { w -> it.width = w }
+                                obj.get("fps")?.asInt?.let { f -> it.fps = f }
+                                setItagItem(it)
+                            }
+                        }
+                        .build()
+                    if (isMuxed) videoStreams.add(stream) else videoOnlyStreams.add(stream)
+                } else if (baseMime.startsWith("audio/")) {
+                    val avgBitrate = (obj.get("averageBitrate")?.asInt ?: bitrate) / 1000
+                    val audioTrack = obj.getAsJsonObject("audioTrack")
+                    val trackId = audioTrack?.get("id")?.asString
+                    val trackName = audioTrack?.get("displayName")?.asString
+                    val audioFormat = if (baseMime.equals("audio/mp4", ignoreCase = true)) {
+                        org.schabi.newpipe.extractor.MediaFormat.M4A
+                    } else mediaFormat
+                    val stream = org.schabi.newpipe.extractor.stream.AudioStream.Builder()
+                        .setId(itag.toString())
+                        .setContent(streamUrl, true)
+                        .setMediaFormat(audioFormat)
+                        .setDeliveryMethod(org.schabi.newpipe.extractor.stream.DeliveryMethod.PROGRESSIVE_HTTP)
+                        .setAverageBitrate(avgBitrate)
+                        .apply {
+                            if (!trackId.isNullOrBlank()) setAudioTrackId(trackId)
+                            if (!trackName.isNullOrBlank()) setAudioTrackName(trackName)
+                            if (audioTrack?.get("audioIsDefault")?.asBoolean == true) {
+                                setAudioTrackType(org.schabi.newpipe.extractor.stream.AudioTrackType.ORIGINAL)
+                            }
+                            itagItem?.let {
+                                populateCommonItag(it)
+                                obj.get("audioSampleRate")?.asString?.toIntOrNull()?.let { sr -> it.sampleRate = sr }
+                                obj.get("audioChannels")?.asInt?.let { ch -> it.audioChannels = ch }
+                                setItagItem(it)
+                            }
+                        }
+                        .build()
+                    audioStreams.add(stream)
+                }
+            }
+
+            streamingData.getAsJsonArray("formats")?.forEach { el ->
+                if (el.isJsonObject) parseFormat(el.asJsonObject, isMuxed = true)
+            }
+            streamingData.getAsJsonArray("adaptiveFormats")?.forEach { el ->
+                if (el.isJsonObject) parseFormat(el.asJsonObject, isMuxed = false)
+            }
+
+            val hlsUrl = streamingData.get("hlsManifestUrl")?.asString?.takeIf { it.isNotBlank() }
+            if (videoStreams.isEmpty() && videoOnlyStreams.isEmpty() && audioStreams.isEmpty() && hlsUrl == null) {
+                return null
+            }
+
+            val watchUrl = "https://www.youtube.com/watch?v=$videoId"
+            val title = videoDetails?.get("title")?.asString ?: ""
+            val info = StreamInfo(
+                serviceId,
+                watchUrl,
+                watchUrl,
+                if (isLive) StreamType.LIVE_STREAM else StreamType.VIDEO_STREAM,
+                videoId,
+                title,
+                0
+            )
+            info.setVideoStreams(videoStreams)
+            info.setVideoOnlyStreams(videoOnlyStreams)
+            info.setAudioStreams(audioStreams)
+            // Only attach hlsUrl for live streams or when no adaptive/muxed streams exist;
+            // otherwise VideoPlaybackResolver treats VOD videos as live HLS streams.
+            if (isLive || (videoStreams.isEmpty() && videoOnlyStreams.isEmpty() && audioStreams.isEmpty())) {
+                hlsUrl?.let { info.setHlsUrl(it) }
+            }
+            info.setDuration(videoDetails?.get("lengthSeconds")?.asString?.toLongOrNull() ?: 0L)
+            info.setViewCount(videoDetails?.get("viewCount")?.asString?.toLongOrNull() ?: -1L)
+            info.setUploaderName(videoDetails?.get("author")?.asString ?: "")
+            videoDetails?.get("channelId")?.asString?.takeIf { it.isNotBlank() }?.let { chId ->
+                info.setUploaderUrl("https://www.youtube.com/channel/$chId")
+            }
+            val descText = videoDetails?.get("shortDescription")?.asString ?: ""
+            info.setDescription(
+                org.schabi.newpipe.extractor.stream.Description(
+                    descText,
+                    org.schabi.newpipe.extractor.stream.Description.Type.PLAIN_TEXT
+                )
+            )
+            val thumbs = mutableListOf<org.schabi.newpipe.extractor.Image>()
+            videoDetails?.getAsJsonObject("thumbnail")?.getAsJsonArray("thumbnails")?.forEach { el ->
+                if (el.isJsonObject) {
+                    val t = el.asJsonObject
+                    val tUrl = t.get("url")?.asString ?: return@forEach
+                    val h = t.get("height")?.asInt ?: -1
+                    val w = t.get("width")?.asInt ?: -1
+                    val level = when {
+                        h >= 720 -> org.schabi.newpipe.extractor.Image.ResolutionLevel.HIGH
+                        h >= 360 -> org.schabi.newpipe.extractor.Image.ResolutionLevel.MEDIUM
+                        else -> org.schabi.newpipe.extractor.Image.ResolutionLevel.LOW
+                    }
+                    thumbs.add(org.schabi.newpipe.extractor.Image(tUrl, h, w, level))
+                }
+            }
+            info.setThumbnails(thumbs)
+            return info
         }
     }
 }

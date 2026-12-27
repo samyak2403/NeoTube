@@ -220,7 +220,8 @@ class NeoTubeDownloadService : Service() {
             val video = Video(
                 id = videoId, title = title, channelName = channel, channelId = "local",
                 thumbnailUrl = thumbnail, duration = duration, viewCount = 0,
-                uploadDate = System.currentTimeMillis().toString(),
+                uploadDate = java.text.SimpleDateFormat("MMM dd, yyyy", java.util.Locale.getDefault())
+                    .format(java.util.Date()),
                 description = "Downloaded locally"
             )
 

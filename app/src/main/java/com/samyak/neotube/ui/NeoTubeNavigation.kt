@@ -16,7 +16,6 @@ import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
-import androidx.navigation.navDeepLink
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.samyak.neotube.data.model.Video
 import com.samyak.neotube.player.GlobalPlayerState
@@ -626,49 +625,7 @@ fun NavGraphBuilder.flowAppGraph(
     }
     composable(
         route = "player/{videoId}",
-        arguments = listOf(navArgument("videoId") { type = NavType.StringType }),
-        deepLinks = listOf(
-            navDeepLink {
-                uriPattern = "http://www.youtube.com/watch?v={videoId}"
-                action = android.content.Intent.ACTION_VIEW
-            },
-            navDeepLink {
-                uriPattern = "https://www.youtube.com/watch?v={videoId}"
-                action = android.content.Intent.ACTION_VIEW
-            },
-            navDeepLink {
-                uriPattern = "http://youtube.com/watch?v={videoId}"
-                action = android.content.Intent.ACTION_VIEW
-            },
-            navDeepLink {
-                uriPattern = "https://youtube.com/watch?v={videoId}"
-                action = android.content.Intent.ACTION_VIEW
-            },
-            navDeepLink {
-                uriPattern = "http://youtu.be/{videoId}"
-                action = android.content.Intent.ACTION_VIEW
-            },
-            navDeepLink {
-                uriPattern = "https://youtu.be/{videoId}"
-                action = android.content.Intent.ACTION_VIEW
-            },
-            navDeepLink {
-                uriPattern = "http://m.youtube.com/watch?v={videoId}"
-                action = android.content.Intent.ACTION_VIEW
-            },
-            navDeepLink {
-                uriPattern = "https://m.youtube.com/watch?v={videoId}"
-                action = android.content.Intent.ACTION_VIEW
-            },
-            navDeepLink {
-                uriPattern = "https://www.youtube.com/shorts/{videoId}"
-                action = android.content.Intent.ACTION_VIEW
-            },
-            navDeepLink {
-                uriPattern = "https://youtube.com/shorts/{videoId}"
-                action = android.content.Intent.ACTION_VIEW
-            }
-        )
+        arguments = listOf(navArgument("videoId") { type = NavType.StringType })
     ) { backStackEntry ->
         val videoId = backStackEntry.arguments?.getString("videoId")
         val effectiveVideoId = when {
@@ -696,6 +653,7 @@ fun NavGraphBuilder.flowAppGraph(
                 )
                 playerViewModel.playVideo(placeholder)
                 GlobalPlayerState.setCurrentVideo(placeholder)
+                playerSheetState.expand()
             } else {
                 playerSheetState.expand()
             }

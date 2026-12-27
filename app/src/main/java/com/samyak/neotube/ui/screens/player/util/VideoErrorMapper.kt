@@ -12,6 +12,7 @@ import org.schabi.newpipe.extractor.exceptions.GeographicRestrictionException
 import org.schabi.newpipe.extractor.exceptions.PaidContentException
 import org.schabi.newpipe.extractor.exceptions.PrivateContentException
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+import org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException
 import org.schabi.newpipe.extractor.exceptions.UnsupportedContentInCountryException
 import org.schabi.newpipe.extractor.exceptions.YoutubeMusicPremiumContentException
 import java.net.SocketTimeoutException
@@ -112,7 +113,8 @@ object VideoErrorMapper {
                 )
             }
 
-            throwable is ReCaptchaException ->
+            throwable is ReCaptchaException ||
+            throwable is SignInConfirmNotBotException ->
                 VideoError(
                     message = context.getString(R.string.error_captcha),
                     hint = context.getString(R.string.error_captcha_hint),
