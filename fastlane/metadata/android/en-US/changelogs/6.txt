@@ -1,0 +1,7 @@
+NeoTube v1.0.5 (code 6) release notes:
+• Fixed F-Droid automated build pipeline and AGP configuration
+• Resolved Picture-in-Picture (PiP) and display cutout compatibility on Android 7.0–8.1
+• Preserved playback position and state when switching audio tracks
+• Upgraded NewPipeExtractor to v0.27.1 with enhanced stream error recovery
+• Improved DeArrow integration and cold-start YouTube deep link handling
+• General stability and performance improvements

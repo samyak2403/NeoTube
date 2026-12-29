@@ -1,0 +1,4 @@
+NeoTube v1.0.4 (code 5) release notes:
+• Replaced MANAGE_EXTERNAL_STORAGE with Storage Access Framework (SAF) and MediaStore
+• Improved offline download file management and notification progress
+• Enhanced background service stability and Doze mode handling
